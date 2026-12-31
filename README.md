@@ -5,7 +5,7 @@ for LWC Jest and Node/TS software changes.
 
 ## Install
 
-    npx https://github.com/ayushshukla/dfc-check/releases/download/v0.9.4/dfc-check-0.9.4.tgz --help
+    npx -y https://github.com/ayushshukla/dfc-check/releases/download/v0.9.4/dfc-check-0.9.4.tgz --help
 
 ## Release
 
@@ -13,6 +13,9 @@ for LWC Jest and Node/TS software changes.
 
 ## Evidence
 
-Independent qualification (8/8 integrity detection, 0/8 false positives;
-behavioral tie with raw fast-check; signed receipts verified offline)
-is documented in the release notes and the linked evidence reports.
+Independent qualification: 8/8 integrity detection, 0/8 false positives;
+behavioral tie with raw fast-check; signed receipts verified offline.
+
+## License
+
+Apache-2.0
