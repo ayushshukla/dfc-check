@@ -1,0 +1,61 @@
+{
+  "name": "dfc-check",
+  "version": "0.9.9",
+  "description": "DFC Check — offline software verification receipts (in-toto/DSSE Ed25519), policy enforcement, and scoped mutation scoring (verification-only CLI)",
+  "type": "module",
+  "bin": {
+    "dfc-check": "scripts/dfc-check.mjs",
+    "dfc-delta": "scripts/dfc-delta.mjs",
+    "dfc-mcp": "scripts/dfc-mcp.mjs"
+  },
+  "files": [
+    "scripts/dfc-check.mjs",
+    "scripts/dfc-delta.mjs",
+    "scripts/dfc-workflow.mjs",
+    "scripts/delta-core.mjs",
+    "scripts/lwc-observer.mjs",
+    "scripts/lwc-jest-runner.cjs",
+    "scripts/dfc-mcp.mjs",
+    "scripts/factory-core.mjs",
+    "scripts/factory-intoto.mjs",
+    "scripts/report-html.mjs",
+    "scripts/audit-log.mjs",
+    "scripts/policy.mjs",
+    "scripts/junit-parser.mjs",
+    "scripts/python-env.mjs",
+    "scripts/podman-sandbox.mjs",
+    "scripts/py-mutate.py",
+    "packages/freeai/scripts/engineering/mutation-engine.mjs",
+    "packages/freeai/scripts/engineering/podman-verifier.mjs",
+    "packages/freeai/scripts/engineering/podman-verifier-linux.mjs",
+    "packages/freeai/scripts/engineering/verification-observation.mjs",
+    "packages/freeai/scripts/engineering/repair-taxonomy.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "typescript": "5.9.3"
+  },
+  "optionalDependencies": {
+    "fast-check": "4.2.0"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ayushshukla/dfc-check"
+  },
+  "homepage": "https://github.com/ayushshukla/dfc-check",
+  "bugs": "https://github.com/ayushshukla/dfc-check/issues",
+  "keywords": [
+    "verification",
+    "receipt",
+    "dsse",
+    "in-toto",
+    "ed25519",
+    "mutation-testing",
+    "dfc"
+  ]
+}

@@ -1,0 +1,137 @@
+# Reference only. Keep disabled pending publication and hosted qualification. Frozen 0.9.6 remains permanently on HOLD.
+# Reusable unsigned PR verification workflow for dfc-check@0.9.9 (pre-publication).
+# STATUS: HOSTED_CI_PENDING — locally rehearsed only; NOT executed on hosted GitHub Actions.
+# Security model:
+#   - Uses pull_request / workflow_call (NEVER pull_request_target for untrusted code).
+#   - Minimal permissions: contents: read.
+#   - ZERO signing secrets or trusted approver keys exposed to candidate code.
+#   - Installs dfc-check tarball OUTSIDE the candidate workspace and verifies exact SHA-256.
+#   - Preserves check exit status even when HTML report generation/upload runs with if: always().
+name: DFC Check Reusable Verify
+
+on:
+  workflow_call:
+    inputs:
+      artifact-url:
+        description: Controlled HTTPS URL (or release asset) for dfc-check-0.9.9.tgz (unpublished on npm)
+        required: true
+        type: string
+      artifact-sha256:
+        description: Expected SHA-256 hex digest of dfc-check tarball
+        required: false
+        type: string
+        default: '3a891e80930c021146dd0a7c0d255247e7f5ee7141abee446518da72a0d5b9aa'
+      verify-cmd:
+        description: Trusted verification command (e.g. npm test or pytest)
+        required: true
+        type: string
+      base-ref:
+        description: Exact trusted baseline commit SHA
+        required: true
+        type: string
+      head-ref:
+        description: Exact candidate commit SHA
+        required: true
+        type: string
+      timeout-ms:
+        description: Verification timeout in milliseconds
+        required: false
+        type: string
+        default: '120000'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Validate immutable revisions and verifier pin
+        shell: bash
+        env:
+          BASE_REF: ${{ inputs.base-ref }}
+          HEAD_REF: ${{ inputs.head-ref }}
+          EXPECTED_SHA: ${{ inputs.artifact-sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_REF" =~ ^[0-9a-f]{40}$ && "$HEAD_REF" =~ ^[0-9a-f]{40}$ && "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]
+
+      - name: Checkout candidate repository (full history for base..head)
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.head-ref }}
+          path: candidate
+          fetch-depth: 0
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Download, SHA-256 verify, and install dfc-check outside candidate workspace
+        env:
+          ARTIFACT_URL: ${{ inputs.artifact-url }}
+          EXPECTED_SHA: ${{ inputs.artifact-sha256 }}
+        run: |
+          set -euo pipefail
+          TOOLS=$(mktemp -d "$RUNNER_TEMP/dfc-tools.XXXXXXXX")
+          TGZ="$TOOLS/dfc-check.tgz"
+          curl --proto '=https' --proto-redir '=https' --max-time 60 -fsSL -o "$TGZ" -- "$ARTIFACT_URL"
+          ACTUAL_SHA=$(sha256sum "$TGZ" | awk '{print $1}')
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::error::dfc-check SHA-256 mismatch: expected $EXPECTED_SHA, got $ACTUAL_SHA" >&2
+            exit 2
+          fi
+          cd "$TOOLS"
+          npm install --ignore-scripts --no-save --no-audit --no-fund --fetch-retries=0 "$TGZ"
+          echo "DFC_CHECK_ENTRY=$TOOLS/node_modules/dfc-check/scripts/dfc-check.mjs" >> "$GITHUB_ENV"
+
+      - name: Install candidate dependencies
+        working-directory: candidate
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Run DFC Check (unsigned PR mode — preserves real exit code)
+        id: dfc_check
+        env:
+          BASE_REF: ${{ inputs.base-ref }}
+          HEAD_REF: ${{ inputs.head-ref }}
+          VERIFY_CMD: ${{ inputs.verify-cmd }}
+          TIMEOUT_MS: ${{ inputs.timeout-ms }}
+        run: |
+          set -uo pipefail
+          EVIDENCE=$(mktemp -d "$RUNNER_TEMP/dfc-evidence.XXXXXXXX") || exit 2
+          echo "evidence_dir=$EVIDENCE" >> "$GITHUB_OUTPUT"
+          CHECK_EXIT=0
+          node "$DFC_CHECK_ENTRY" check \
+            --repo candidate \
+            --base "$BASE_REF" \
+            --head "$HEAD_REF" \
+            --verify "$VERIFY_CMD" \
+            --timeout "$TIMEOUT_MS" \
+            --format in-toto \
+            --receipt-out "$EVIDENCE/dfc-receipt.json" \
+            --no-audit-log || CHECK_EXIT=$?
+          echo "check_exit=$CHECK_EXIT" >> "$GITHUB_OUTPUT"
+          REPORT_EXIT=2
+          if [ -s "$EVIDENCE/dfc-receipt.json" ]; then
+            REPORT_EXIT=0
+            node "$DFC_CHECK_ENTRY" report "$EVIDENCE/dfc-receipt.json" \
+              --out "$EVIDENCE/dfc-report.html" || REPORT_EXIT=$?
+          fi
+          if [ "$CHECK_EXIT" -ne 0 ]; then exit "$CHECK_EXIT"; fi
+          if [ "$REPORT_EXIT" -ne 0 ] || [ ! -s "$EVIDENCE/dfc-report.html" ]; then
+            echo "::error::Verification evidence missing or report generation failed." >&2
+            exit 2
+          fi
+
+      - name: Upload unsigned receipt and executive HTML report
+        if: always() && steps.dfc_check.outputs.evidence_dir != ''
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: dfc-assurance-evidence
+          if-no-files-found: warn
+          path: |
+            ${{ steps.dfc_check.outputs.evidence_dir }}/dfc-receipt.json
+            ${{ steps.dfc_check.outputs.evidence_dir }}/dfc-report.html

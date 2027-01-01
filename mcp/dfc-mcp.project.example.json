@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "dfc-check": {
+      "command": "C:/trusted/node24/node.exe",
+      "args": ["C:/trusted/dfc-tools/node_modules/dfc-check/scripts/dfc-mcp.mjs"]
+    }
+  }
+}

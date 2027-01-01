@@ -1,0 +1,12 @@
+# Copy into the trusted disposable project's .codex/config.toml and replace paths.
+[mcp_servers.dfc_a05]
+command = "C:/trusted/node24/node.exe"
+args = [
+  "C:/trusted/dfc-integration/dfc-codex-rehearsal.mjs",
+  "C:/trusted/dfc-tools/node_modules/dfc-check/scripts/dfc-mcp.mjs",
+  "C:/disposable/dfc-fixture",
+  "C:/disposable/dfc-evidence"
+]
+enabled_tools = ["dfc_verify_change", "dfc_delta_inspect"]
+startup_timeout_sec = 10
+tool_timeout_sec = 90

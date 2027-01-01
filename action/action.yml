@@ -1,0 +1,241 @@
+# Reference only. Pending publication and hosted qualification. Frozen 0.9.6 remains permanently on HOLD.
+name: DFC Check
+description: Run local fail-closed verification (dfc-check) on committed base..head revisions with policy protection, optional mutation scoring, unsigned receipt artifact, and printable executive HTML report.
+
+inputs:
+  verify:
+    description: Verification command to run
+    required: true
+  repo:
+    description: Target repository path
+    required: false
+    default: '.'
+  base:
+    description: Base git commit SHA or ref (defaults to PR base SHA or push before SHA)
+    required: false
+    default: ''
+  head:
+    description: Head git commit SHA or ref (defaults to PR head SHA or checked-out HEAD)
+    required: false
+    default: ''
+  protected:
+    description: Optional comma-separated protected paths
+    required: false
+    default: ''
+  mutate:
+    description: Enable diff-hunk mutation testing (--mutate)
+    required: false
+    default: 'false'
+  mutate-max:
+    description: Maximum mutants when mutate is true
+    required: false
+    default: '15'
+  timeout:
+    description: Verification timeout in milliseconds (1000-3600000)
+    required: false
+    default: '120000'
+  artifact-url:
+    description: Controlled HTTPS URL for the reviewed dfc-check tarball
+    required: true
+  artifact-sha256:
+    description: Independently verified SHA-256 of the tarball
+    required: true
+  allow-test-rewrite:
+    description: Explicit advisory waiver for removed_js_assert during human test refactors (default false)
+    required: false
+    default: 'false'
+  receipt-path:
+    description: Output JSON receipt artifact path
+    required: false
+    default: 'dfc-receipt.json'
+  report-path:
+    description: Output executive HTML report artifact path
+    required: false
+    default: 'dfc-report.html'
+
+outputs:
+  status:
+    description: Verification status
+    value: ${{ steps.run-dfc.outputs.status }}
+  mutation-score:
+    description: Numeric mutation score or null
+    value: ${{ steps.run-dfc.outputs.mutation-score }}
+  receipt-path:
+    description: Path to receipt JSON (unsigned in untrusted PR workflows)
+    value: ${{ steps.run-dfc.outputs.receipt-path }}
+  report-path:
+    description: Path to executive HTML report
+    value: ${{ steps.run-dfc.outputs.report-path }}
+  report-ok:
+    description: Whether HTML report generation succeeded and produced report-path
+    value: ${{ steps.run-dfc.outputs.report-ok }}
+
+runs:
+  using: composite
+  steps:
+    # Use on a disposable runner with a trusted caller, Node 24 and no signing credentials.
+    - name: Install the digest-verified verifier outside the checkout
+      id: tools
+      shell: bash
+      env:
+        ARTIFACT_URL: ${{ inputs.artifact-url }}
+        EXPECTED_SHA: ${{ inputs.artifact-sha256 }}
+      run: |
+        set -euo pipefail
+        [[ "$ARTIFACT_URL" == https://* && "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]] || exit 2
+        tools=$(mktemp -d "$RUNNER_TEMP/dfc-tools.XXXXXXXX")
+        tgz="$tools/dfc-check.tgz"
+        curl --proto '=https' --proto-redir '=https' --max-time 60 -fsSL -o "$tgz" -- "$ARTIFACT_URL"
+        actual_sha=$(node -e 'const fs=require("node:fs"); console.log(require("node:crypto").createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"))' "$tgz")
+        if [ "$actual_sha" != "$EXPECTED_SHA" ]; then
+          echo "::error::dfc-check SHA-256 mismatch." >&2
+          exit 2
+        fi
+        cd "$tools"
+        npm install --ignore-scripts --no-audit --no-fund --no-save --fetch-retries=0 "$tgz"
+        echo "cli=$tools/node_modules/dfc-check/scripts/dfc-check.mjs" >> "$GITHUB_OUTPUT"
+
+    - name: Run dfc-check (unsigned PR mode — no signing secrets exposed)
+      id: run-dfc
+      shell: bash
+      env:
+        GITHUB_EVENT_NAME: ${{ github.event_name }}
+        GITHUB_BASE_REF: ${{ github.base_ref }}
+        GITHUB_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        GITHUB_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+        INPUT_VERIFY: ${{ inputs.verify }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_PROTECTED: ${{ inputs.protected }}
+        INPUT_MUTATE: ${{ inputs.mutate }}
+        INPUT_MUTATE_MAX: ${{ inputs.mutate-max }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+        DFC_CLI: ${{ steps.tools.outputs.cli }}
+        INPUT_ALLOW_TEST_REWRITE: ${{ inputs.allow-test-rewrite }}
+        INPUT_RECEIPT_PATH: ${{ inputs.receipt-path }}
+        INPUT_REPORT_PATH: ${{ inputs.report-path }}
+      run: |
+        set -uo pipefail
+        node - <<'NODE'
+        const { spawnSync } = require('node:child_process');
+        const { appendFileSync, existsSync } = require('node:fs');
+        const { resolve } = require('node:path');
+
+        const repoDir = resolve(process.env.INPUT_REPO || '.');
+        const receiptPath = (process.env.INPUT_RECEIPT_PATH || 'dfc-receipt.json').replace(/[\r\n]/g, '');
+        const reportPath = (process.env.INPUT_REPORT_PATH || 'dfc-report.html').replace(/[\r\n]/g, '');
+        const writeOutputs = (kv) => {
+          const ghOutput = process.env.GITHUB_OUTPUT;
+          if (!ghOutput) return;
+          const lines = Object.entries(kv).map(([k, v]) => `${k}=${String(v ?? '').replace(/[\r\n]/g, '')}`);
+          appendFileSync(ghOutput, lines.join('\n') + '\n', 'utf8');
+        };
+
+        const gitRev = (ref) => {
+          const r = spawnSync('git', ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`], { cwd: repoDir, encoding: 'utf8' });
+          return r.status === 0 ? r.stdout.trim() : null;
+        };
+
+        const ev = (process.env.GITHUB_EVENT_NAME || '').trim();
+        let resolvedBase = (process.env.INPUT_BASE || '').trim();
+        if (!resolvedBase) {
+          if (ev === 'pull_request' && process.env.GITHUB_PR_BASE_SHA) resolvedBase = process.env.GITHUB_PR_BASE_SHA.trim();
+          else if (ev === 'pull_request' && process.env.GITHUB_BASE_REF) resolvedBase = `origin/${process.env.GITHUB_BASE_REF}`;
+          else if (ev === 'push' && process.env.GITHUB_EVENT_BEFORE && !/^0+$/.test(process.env.GITHUB_EVENT_BEFORE)) resolvedBase = process.env.GITHUB_EVENT_BEFORE.trim();
+        }
+        let resolvedHead = (process.env.INPUT_HEAD || '').trim();
+        if (!resolvedHead) {
+          if (ev === 'pull_request' && process.env.GITHUB_PR_HEAD_SHA) resolvedHead = process.env.GITHUB_PR_HEAD_SHA.trim();
+          else resolvedHead = 'HEAD';
+        }
+
+        if (!resolvedBase || !gitRev(resolvedBase)) {
+          process.stderr.write(`::error::Missing or unresolved base ref "${resolvedBase}". Ensure fetch-depth: 0.\n`);
+          writeOutputs({ status: 'INFRASTRUCTURE_FAILED', 'mutation-score': 'null', 'receipt-path': receiptPath, 'report-path': reportPath, 'report-ok': 'false' });
+          process.exit(2);
+        }
+        if (!gitRev(resolvedHead)) {
+          process.stderr.write(`::error::Unresolved head ref "${resolvedHead}". Ensure fetch-depth: 0.\n`);
+          writeOutputs({ status: 'INFRASTRUCTURE_FAILED', 'mutation-score': 'null', 'receipt-path': receiptPath, 'report-path': reportPath, 'report-ok': 'false' });
+          process.exit(2);
+        }
+
+        const invokeDfc = (subArgs) => spawnSync(process.execPath, [process.env.DFC_CLI, ...subArgs], {
+          encoding: 'utf8', maxBuffer: 20 * 1024 * 1024
+        });
+
+        // Security rule: never expose signing keys or privileged tokens to untrusted PR execution.
+        // Unsigned in-toto statements are honestly labelled UNSIGNED_HASH_ONLY.
+        const args = [
+          'check',
+          '--repo', repoDir,
+          '--base', resolvedBase,
+          '--head', resolvedHead,
+          '--verify', process.env.INPUT_VERIFY,
+          '--timeout', process.env.INPUT_TIMEOUT || '120000',
+          '--format', 'in-toto',
+          '--receipt-out', receiptPath,
+          '--no-audit-log'
+        ];
+        const protectedRaw = (process.env.INPUT_PROTECTED || '').trim();
+        if (protectedRaw) {
+          for (const item of protectedRaw.split(',').map(s => s.trim()).filter(Boolean)) args.push('--protected', item);
+        }
+        if ((process.env.INPUT_MUTATE || '').toLowerCase() === 'true') {
+          args.push('--mutate', '--mutate-max', process.env.INPUT_MUTATE_MAX || '15');
+        }
+        if ((process.env.INPUT_ALLOW_TEST_REWRITE || '').toLowerCase() === 'true') {
+          args.push('--allow-test-rewrite');
+        }
+
+        const res = invokeDfc(args);
+        const checkExit = typeof res.status === 'number' ? res.status : 2;
+        if (res.stdout) process.stdout.write(res.stdout);
+        if (res.stderr) process.stderr.write(res.stderr);
+
+        let receipt = null;
+        try { receipt = JSON.parse(res.stdout || ''); } catch { receipt = null; }
+        const status = receipt?.status || (checkExit === 0 ? 'VERIFIED_PASS' : checkExit === 2 ? 'INFRASTRUCTURE_FAILED' : checkExit === 3 ? 'POLICY_REJECTED' : 'VERIFIED_FAIL');
+        const mut = receipt?.mutationTesting?.mutationScore;
+        const mutStr = typeof mut === 'number' && Number.isFinite(mut) ? String(mut) : 'null';
+
+        // Generate self-contained printable HTML report even on verification failure,
+        // and explicitly inspect both exit status and output file existence.
+        let reportOk = false;
+        if (!existsSync(receiptPath)) {
+          process.stderr.write(`::error::Expected receipt file missing at "${receiptPath}" after dfc-check exited ${checkExit}.\n`);
+        } else {
+          const rep = invokeDfc(['report', receiptPath, '--out', reportPath]);
+          if (rep.stderr) process.stderr.write(rep.stderr);
+          if (rep.status !== 0 || !existsSync(reportPath)) {
+            process.stderr.write(`::error::dfc-check report failed (exit ${rep.status ?? 'null'}) or did not produce "${reportPath}".\n`);
+          } else {
+            reportOk = true;
+          }
+        }
+
+        writeOutputs({
+          status,
+          'mutation-score': mutStr,
+          'receipt-path': receiptPath,
+          'report-path': reportPath,
+          'report-ok': reportOk ? 'true' : 'false'
+        });
+
+        // Never mask a check failure, and never return 0 if receipt/report artifacts are missing.
+        if (checkExit !== 0) process.exit(checkExit);
+        if (!reportOk) process.exit(2);
+        process.exit(0);
+        NODE
+
+    - name: Upload DFC receipt and HTML report
+      if: always()
+      uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+      with:
+        name: dfc-assurance-evidence
+        path: |
+          ${{ inputs.receipt-path }}
+          ${{ inputs.report-path }}
+        if-no-files-found: error

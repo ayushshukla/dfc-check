@@ -1,0 +1,21 @@
+# Reference only. Hosted qualification and publication require founder authorization.
+# Copy reusable-verify.yml to .github/workflows/reusable-verify.yml in a reviewed
+# integration repository. For an external reusable workflow, pin its full SHA.
+name: DFC Assurance
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: ./.github/workflows/reusable-verify.yml
+    with:
+      artifact-url: ${{ vars.DFC_CHECK_ARTIFACT_URL }}
+      artifact-sha256: '3a891e80930c021146dd0a7c0d255247e7f5ee7141abee446518da72a0d5b9aa'
+      base-ref: ${{ github.event.pull_request.base.sha }}
+      head-ref: ${{ github.event.pull_request.head.sha }}
+      verify-cmd: npm test
